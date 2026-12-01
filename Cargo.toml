@@ -1,0 +1,4 @@
+[workspace]
+members = ["crates/personal"]
+exclude = ["app/native", "toolchain/nsh"]
+resolver = "2"

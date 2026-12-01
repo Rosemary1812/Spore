@@ -1,0 +1,7 @@
+{
+  "name": "Personal",
+  "id": "local.personal.nsh",
+  "version": "0.1.0",
+  "rust": "native",
+  "window": {"title": "Personal · Preview", "defaultSize": {"width": 1000, "height": 780}, "closeOnPress": false}
+}

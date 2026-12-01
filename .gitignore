@@ -1,0 +1,10 @@
+/target/
+/toolchain/
+/app/.nsh/
+/app/native/target/
+/build/
+/.local/
+.DS_Store
+/app/target/
+__pycache__/
+*.pyc
