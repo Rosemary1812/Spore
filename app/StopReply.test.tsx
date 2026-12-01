@@ -1,0 +1,27 @@
+import { expect, open, test } from "nsh/test";
+
+// tests/recovery-ui.py keeps the first reply streaming until the test stops it.
+test("stop a streaming reply while keeping the main and quoted drafts", async () => {
+  const app = await open("./App.tsx", { platform: "macos", width: 480, height: 780, reducedMotion: true });
+  await app.waitFor("id:stop");
+  expect(app.shows("id:send")).toBe(false);
+  await app.type("id:composer", "主聊天草稿");
+  expect(app.shows("id:send")).toBe(true);
+  expect(app.shows("id:stop")).toBe(true);
+
+  await app.press("id:reply-active-message");
+  await app.waitFor("id:reply-stop");
+  await app.type("id:reply-input", "引用草稿");
+  expect(app.shows("id:reply-send")).toBe(true);
+  await app.press("id:reply-stop");
+  await app.waitFor("强制重连");
+  expect(app.value("id:reply-input")).toBe("引用草稿");
+
+  await app.press("关闭引用回复");
+  expect(app.value("id:composer")).toBe("主聊天草稿");
+  await app.press("id:reconnect");
+  await app.waitUntil(() => !app.shows("id:stop"));
+  expect(app.shows("id:send")).toBe(true);
+  await app.press("id:send");
+  await app.waitUntil(() => app.value("id:composer") === "");
+});

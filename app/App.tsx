@@ -155,6 +155,8 @@ function App() {
   }
   function Composer(p: { inReply?: boolean }) {
     const height = signal(22);
+    const hasDraft = () => Boolean((p.inReply ? replyDraft() : draft()).trim());
+    const stopping = () => state()?.mainStatus === "stopping";
     return <View style={{ width: "100%", maxWidth: width(), alignSelf: "center", paddingHorizontal: p.inReply ? 12 : 20, paddingBottom: p.inReply ? 12 : 18, paddingTop: 8 }}>
       <View style={{ ...row, gap: 4, padding: 7, borderWidth: 1, borderColor: c.line, borderRadius: 27, backgroundColor: c.card, alignItems: "flex-end" }}>
         <Action label="添加文件" icon="＋" onPress={() => { void attach(Boolean(p.inReply)); }} />
@@ -162,8 +164,11 @@ function App() {
           testID={p.inReply ? "reply-input" : "composer"} value={p.inReply ? replyDraft() : draft()} onChange={e => edit(e.value, p.inReply)} placeholder={p.inReply ? "回复这条消息…" : "发消息…"}
           onCompositionChange={e => composing.set(e.composing)} multiline submitBehavior="submit" onSubmit={() => { void send(p.inReply); }} onContentSizeChange={e => height.set(Math.max(22, Math.min(132, e.size.height)))}
           style={{ flex: 1, height: height() + 10, paddingHorizontal: 4, paddingVertical: 5, fontSize: 16, lineHeight: 22, color: c.text, placeholderColor: c.muted }} />
-        <If when={busy() && !(p.inReply ? replyDraft() : draft()).trim()} else={<Action id={p.inReply ? "reply-send" : "send"} label="发送消息" icon="↑" primary disabled={sending() || !(p.inReply ? replyDraft() : draft()).trim()} onPress={() => { void send(p.inReply); }} />}>
-          <Action label="停止回复" icon="■" onPress={() => { void act(() => Personal.stop()); }} />
+        <If when={!busy() || hasDraft()}>
+          <Action id={p.inReply ? "reply-send" : "send"} label="发送消息" icon="↑" primary disabled={sending() || !hasDraft()} onPress={() => { void send(p.inReply); }} />
+        </If>
+        <If when={busy()}>
+          <Action id={p.inReply ? "reply-stop" : "stop"} label={stopping() ? "正在停止回复" : "停止回复"} icon="■" disabled={stopping()} onPress={() => { void act(() => Personal.stop()); }} />
         </If>
       </View>
     </View>;
