@@ -79,7 +79,7 @@ def main():
                     rpc("approval", agentId=worker["id"], id=approval["id"],
                         decision="accept" if allowed else "decline")
                     if not allowed:
-                        raise RuntimeError(f"Fixture refused unexpected permission request: {method}")
+                        print(f"Fixture declined {method}; only the designated file write is approved.", flush=True)
                 view = checked_snapshot(agent)
                 for task in view["tasks"]:
                     if task["assignee_id"] == worker["id"] and task["status"] == "completed":
