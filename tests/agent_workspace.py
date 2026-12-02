@@ -1,0 +1,108 @@
+"""Exercise the real Personal daemon and engines in a fresh, isolated workspace."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+DAEMON = ROOT / "target/debug/personal-daemon"
+
+
+def until(read, description, seconds=240):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = read()
+        if value:
+            return value
+        time.sleep(0.25)
+    raise TimeoutError(description)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--primary", default="wuu")
+    parser.add_argument("--worker", default="codex")
+    args = parser.parse_args()
+    (ROOT / ".local").mkdir(exist_ok=True)
+    home = Path(tempfile.mkdtemp(prefix="workspace-check-", dir=ROOT / ".local"))
+    env = {**os.environ, "PERSONAL_HOME": str(home), "PERSONAL_EXTENSION": str(ROOT / "extensions/coordinator.mjs")}
+    def rpc(method, **fields):
+        return json.loads(subprocess.check_output(
+            [DAEMON, "rpc", method, json.dumps(fields, ensure_ascii=False)], env=env, text=True
+        ))
+    def chat(agent, message):
+        rpc("chat", agentId=agent, id=str(uuid.uuid4()), text=message)
+    def checked_snapshot(agent):
+        view = rpc("snapshot", agentId=agent)
+        if view["error"]:
+            raise RuntimeError(view["error"])
+        return view
+    def start():
+        (home / "endpoint.json").unlink(missing_ok=True)
+        process = subprocess.Popen([DAEMON], cwd=ROOT, env=env, stdout=log, stderr=log)
+        until(lambda: (home / "endpoint.json").exists(), "daemon startup", 10)
+        return process
+    print(home, flush=True)
+    with (home / "daemon.log").open("a") as log:
+        proc = start()
+        try:
+            view = rpc("snapshot")
+            agent = view["main_agent_id"]
+            assert view["settings"]["name"] == "小满" and len(view["agents"]) == 1
+            folder = home / "test-project"
+            folder.mkdir()
+            rpc("settings", **{**view["settings"], "kernel": args.primary, "workspace": str(folder)}, agentId=agent)
+            marker = uuid.uuid4().hex
+            write_tool = "使用 Write 工具（无需 Bash），" if args.worker == "claude" else ""
+            chat(agent, f"创建名叫阿青的 Agent，职责是验证项目，内核选 {args.worker}。用创建返回的 ID 委派一项工作：{write_tool}在项目根目录写入 result.txt，文件内容只能为 {marker}。你自己不要写文件。收到报告后检查并接受事项。")
+            def find_worker():
+                roster = checked_snapshot(agent)["agents"]
+                return next((item for item in roster if item["name"] == "阿青"), None)
+            worker = until(find_worker, "agent creation")
+            assert worker["kernel"] == args.worker
+            def finished():
+                w = checked_snapshot(worker["id"])
+                for approval in w["approvals"]:
+                    if approval["status"] != "pending":
+                        continue
+                    method, _, detail = approval["detail"].partition("\n")
+                    request = json.loads(detail) if detail else {}
+                    allowed = (
+                        method == "Write"
+                        and Path(request.get("file_path", "")).resolve() == folder / "result.txt"
+                        and request.get("content") == marker
+                    )
+                    rpc("approval", agentId=worker["id"], id=approval["id"],
+                        decision="accept" if allowed else "decline")
+                    if not allowed:
+                        raise RuntimeError(f"Fixture refused unexpected permission request: {method}")
+                view = checked_snapshot(agent)
+                for task in view["tasks"]:
+                    if task["assignee_id"] == worker["id"] and task["status"] == "completed":
+                        assert any(t["id"] == task["id"] for t in w["tasks"])
+                        return task
+            task = until(finished, "delegation, real artifact, report and acceptance")
+            assert (folder / "result.txt").read_bytes() == marker.encode()
+            assert task["requester_id"] == agent and task["result"] and task["review"]
+            until(lambda: checked_snapshot(agent)["main_status"] == "idle", "main settled")
+            rpc("daemon_exit")
+            proc.wait(timeout=10)
+            proc = start()
+            restored = checked_snapshot(agent)
+            assert restored["main_agent_id"] == agent
+            assert any(t["id"] == task["id"] and t["status"] == "completed" for t in restored["tasks"])
+            report = {"primary": args.primary, "worker": args.worker, "task": task["id"], "passed": True}
+            (home / "verified.json").write_text(json.dumps(report))
+            print(json.dumps(report), flush=True)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+
+if __name__ == "__main__":
+    main()
