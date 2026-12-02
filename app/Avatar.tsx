@@ -28,7 +28,7 @@ function subscribe(read: (now: number) => void) {
   timer ??= setInterval(() => { const now = Date.now(); for (const reader of readers) reader(now); }, 1000 / 30);
   return () => { readers.delete(read); if (!readers.size) { if (timer !== undefined) clearInterval(timer); timer = undefined; } };
 }
-export function Avatar(p: { state: AvatarState; size: number; static?: boolean; engaged?: boolean; id?: string }) {
+export function Avatar(p: { state: AvatarState; size: number; static?: boolean; engaged?: boolean; id?: string; tint?: string; name?: string }) {
   const hovered = signal(false), window = currentWindow();
   const current = computed(() => p.state);
   const live = computed(() => !p.static && !reduceMotion() && (window.state()?.visible ?? true) && !(window.state()?.minimized ?? false));
@@ -74,7 +74,7 @@ export function Avatar(p: { state: AvatarState; size: number; static?: boolean; 
     let previous = Date.now();
     return subscribe(now => { elapsed += now - previous; previous = now; draw(); });
   });
-  return <View testID={p.id} accessibilityLabel={`twin，${avatarLabels[p.state]}`} role="image" onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)} style={{ width: p.size, height: p.size }}>
+  return <View testID={p.id} accessibilityLabel={`${p.name ?? "小满"}，${avatarLabels[p.state]}`} role="image" onMouseEnter={() => hovered.set(true)} onMouseLeave={() => hovered.set(false)} style={{ width: p.size, height: p.size }}>
     <Canvas testID={`${p.id ?? "avatar"}-${p.state}-${live() ? "animated" : "still"}`} style={{ position: "absolute", left: -p.size * .12, top: -p.size * .12, width: p.size * 1.24, height: p.size * 1.24 }} draw={cx => {
       const eyes = frame();
       // Wuu's SVG uses visible overflow: the single earpiece extends past x=100.
@@ -85,7 +85,7 @@ export function Avatar(p: { state: AvatarState; size: number; static?: boolean; 
       cx.translate(50, hover.mul(-.8).add(50)); cx.scale(hover.mul(.025).add(1), hover.mul(.025).add(1));
       cx.scale(breathe.mul(.012).add(1), breathe.mul(-.012).add(1));
       cx.translate(0, bob); cx.rotate(sway.mul(Math.PI / 180)); cx.translate(-50, -50);
-      cx.fillStyle = colors.head!; cx.fill(body);
+      cx.fillStyle = p.tint ?? colors.head!; cx.fill(body);
       cx.fillStyle = colors.eye!; for (const path of eyes) cx.fill(new Path2D(path));
       headset(cx, yaw, pitch); cx.restore();
     }} />

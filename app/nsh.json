@@ -1,5 +1,6 @@
 {
   "name": "Personal",
+  "icon": "assets/icon.png",
   "id": "local.personal.nsh",
   "version": "0.1.0",
   "rust": "native",

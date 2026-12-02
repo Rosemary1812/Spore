@@ -5,7 +5,7 @@ import { Personal } from "personal/native";
 test("a stalled stop exposes a working reconnect button", async () => {
   const app = await open("./App.tsx", { platform: "macos", width: 1000, height: 780, reducedMotion: true });
   await app.waitFor("id:reconnect");
-  await Personal.stop();
+  await Personal.stop("");
   await app.waitFor("强制重连");
   await app.press("id:reconnect");
   await app.waitUntil(() => !app.shows("id:reconnect"));

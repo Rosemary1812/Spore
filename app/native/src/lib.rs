@@ -50,9 +50,9 @@ impl Personal {
         }).await.map_err(|e| e.to_string())?
     }
     /// Read the persisted state through the local daemon.
-    pub async fn snapshot() -> Result<Snapshot, String> {
-        blocking(|| {
-            serde_json::from_value(request("snapshot", json!({}))?).map_err(|e| e.to_string())
+    pub async fn snapshot(agent_id: String) -> Result<Snapshot, String> {
+        blocking(move || {
+            serde_json::from_value(request("snapshot", json!({"agentId":agent_id}))?).map_err(|e| e.to_string())
         })
         .await
         .map_err(|e| e.to_string())?
@@ -62,48 +62,42 @@ impl Personal {
         uuid::Uuid::new_v4().to_string()
     }
     /// Queue user input with a stable id and optional quote identity.
-    pub async fn send(id: String, text: String, reply_to: String) -> Result<(), String> {
-        call("chat", json!({"id":id,"text":text,"replyTo":reply_to})).await
+    pub async fn send(agent_id: String, id: String, text: String, reply_to: String) -> Result<(), String> {
+        call("chat", json!({"agentId":agent_id,"id":id,"text":text,"replyTo":reply_to})).await
     }
     /// Interrupt the coordinator and cancel its pending inputs.
-    pub async fn stop() -> Result<(), String> {
-        call("main_stop", json!({})).await
+    pub async fn stop(agent_id: String) -> Result<(), String> {
+        call("main_stop", json!({"agentId":agent_id})).await
     }
     /// Replace the coordinator connection without replaying unconfirmed inputs.
-    pub async fn reconnect() -> Result<(), String> {
-        call("main_restart", json!({})).await
+    pub async fn reconnect(agent_id: String) -> Result<(), String> {
+        call("main_restart", json!({"agentId":agent_id})).await
     }
     /// Persist settings and reconnect the idle coordinator.
-    pub async fn save_settings(settings: Settings) -> Result<(), String> {
-        call("settings", json!(settings)).await
+    pub async fn save_settings(agent_id: String, settings: Settings) -> Result<(), String> {
+        let mut args = json!(settings);
+        args["agentId"] = json!(agent_id);
+        call("settings", args).await
     }
     /// Request interruption of the current native Codex turn.
-    pub async fn stop_task(id: String) -> Result<(), String> {
-        call("task_stop", json!({"id":id})).await
+    pub async fn stop_task(agent_id: String, id: String) -> Result<(), String> {
+        call("task_stop", json!({"agentId":agent_id,"id":id})).await
     }
     /// Append a requirement revision to the same Codex thread.
-    pub async fn continue_task(id: String, goal: String) -> Result<(), String> {
-        call("task_continue", json!({"id":id,"goal":goal})).await
+    pub async fn continue_task(agent_id: String, id: String, goal: String) -> Result<(), String> {
+        call("task_continue", json!({"agentId":agent_id,"id":id,"goal":goal})).await
     }
     /// Answer one live engine approval request.
-    pub async fn approve(id: String, accept: bool) -> Result<(), String> {
+    pub async fn approve(agent_id: String, id: String, accept: bool) -> Result<(), String> {
         call(
             "approval",
-            json!({"id":id,"decision":if accept{"accept"}else{"decline"}}),
+            json!({"agentId":agent_id,"id":id,"decision":if accept{"accept"}else{"decline"}}),
         )
         .await
     }
     /// Remove an explicitly saved preference.
-    pub async fn remove_memory(id: String) -> Result<(), String> {
-        call("memory_delete", json!({"id":id})).await
-    }
-    /// Save a preference explicitly entered in the memory editor.
-    pub async fn save_memory(text: String) -> Result<(), String> {
-        call(
-            "memory_save",
-            json!({"text":text,"source":"用户在记忆设置中保存"}),
-        )
-        .await
+    pub async fn remove_memory(agent_id: String, id: String) -> Result<(), String> {
+        call("memory_delete", json!({"agentId":agent_id,"id":id})).await
     }
     /// Choose a project folder without changing it until settings are saved.
     pub async fn choose_workspace() -> Result<String, String> {
