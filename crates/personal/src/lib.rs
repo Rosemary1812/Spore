@@ -12,6 +12,10 @@ use std::{
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "native", derive(JsObject))]
 pub struct Message {
+    #[serde(default)]
+    pub related_agent_id: String,
+    #[serde(default)]
+    pub related_task_id: String,
     pub id: String,
     pub role: String,
     pub text: String,
@@ -22,6 +26,9 @@ pub struct Message {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "native", derive(JsObject))]
 pub struct Task {
+    pub requester_id: String,
+    pub assignee_id: String,
+    pub parent_id: String,
     pub id: String,
     pub title: String,
     pub goal: String,
@@ -54,6 +61,8 @@ pub struct Memory {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "native", derive(JsObject))]
 pub struct Settings {
+    pub kernel: String,
+    pub duty: String,
     pub name: String,
     pub workspace: String,
     pub pi_path: String,
@@ -63,7 +72,20 @@ pub struct Settings {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "native", derive(JsObject))]
+pub struct Agent {
+    pub id: String,
+    pub name: String,
+    pub duty: String,
+    pub kernel: String,
+    pub status: String,
+    pub activity: String,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "native", derive(JsObject))]
 pub struct Snapshot {
+    pub agents: Vec<Agent>,
+    pub main_agent_id: String,
+    pub selected_agent_id: String,
     pub sequence: u32,
     pub main_status: String,
     pub activity: String,

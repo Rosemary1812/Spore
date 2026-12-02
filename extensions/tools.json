@@ -1,0 +1,187 @@
+[
+  {
+    "name": "agent_list",
+    "description": "列出已有 Agent 的稳定 ID、名字、职责及内核",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "agent_create",
+    "description": "创建有具体职责的 Agent，返回 id；如还要派发任务，随后调用 task_start",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "duty": {
+          "type": "string"
+        },
+        "kernel": {
+          "type": "string",
+          "enum": [
+            "wuu",
+            "pi",
+            "codex",
+            "claude"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "duty"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "task_start",
+    "description": "委派事项给已有 Agent 的 ID，结果自动交回；不等待或轮询",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "target_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target_id",
+        "title",
+        "goal"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "task_read",
+    "description": "查看有关事项及结果",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "task_continue",
+    "description": "向自己原先委派的 Agent 追加要求",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "goal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "goal"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "task_stop",
+    "description": "中断指定事项",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "task_review",
+    "description": "检查报告并记录结论。复制报告中的 requirements_revision 和 worker_request_id；evidence 列出报告中的具体依据。暂不接受时须给出 question。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "accept": {
+          "type": "boolean"
+        },
+        "requirements_revision": {
+          "type": "integer"
+        },
+        "worker_request_id": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "question": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "summary",
+        "accept",
+        "requirements_revision",
+        "worker_request_id",
+        "evidence"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "memory_list",
+    "description": "查看自己为用户保存的偏好",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "memory_save",
+    "description": "仅按用户明确要求记住；source 填用户原话",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "source"
+      ],
+      "additionalProperties": false
+    }
+  }
+]

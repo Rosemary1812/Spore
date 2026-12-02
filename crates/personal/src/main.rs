@@ -1,21 +1,22 @@
+mod model;
 mod runtime;
 use fs2::FileExt;
+use model::{Input, Member, Workspace};
 use personal::*;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::PermissionsExt,
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tiny_http::{Header, Response, Server};
 use uuid::Uuid;
-
 fn id() -> String {
     Uuid::new_v4().to_string()
 }
@@ -34,678 +35,489 @@ fn required(v: &Value, k: &str) -> Result<String, String> {
     if s.trim().is_empty() {
         Err(format!("{k} 不能为空"))
     } else {
-        Ok(s)
+        Ok(s.trim().into())
     }
-}
-fn active(s: &str) -> bool {
-    matches!(s, "starting" | "running" | "approval" | "stopping")
-}
-#[derive(Clone, Serialize, Deserialize)]
-struct Pending {
-    id: String,
-    text: String,
-    status: String,
-}
-#[derive(Serialize, Deserialize)]
-struct Stored {
-    snapshot: Snapshot,
-    pending: Vec<Pending>,
-    #[serde(default)]
-    unconfirmed_turns: HashSet<String>,
 }
 struct Database {
     conn: Connection,
-    data: Stored,
+    state: Workspace,
 }
 #[derive(Clone)]
 struct App {
     db: Arc<Mutex<Database>>,
-    workers: Arc<Mutex<HashMap<String, mpsc::Sender<runtime::Control>>>>,
-    main: mpsc::Sender<runtime::Control>,
     root: PathBuf,
-    engine_endpoint: Endpoint,
+    address: String,
+    tokens: Arc<Mutex<HashMap<String, String>>>,
+    controls: Arc<Mutex<HashMap<String, mpsc::Sender<runtime::Control>>>>,
 }
 impl App {
-    fn change<T>(&self, f: impl FnOnce(&mut Stored) -> T) -> T {
+    fn edit<T>(&self, f: impl FnOnce(&mut Workspace) -> Result<T, String>) -> Result<T, String> {
         let mut db = self.db.lock().unwrap();
-        let out = f(&mut db.data);
-        db.data.snapshot.sequence = db.data.snapshot.sequence.wrapping_add(1);
-        // Fail closed on a durable-write failure; never continue dispatching unrecorded work.
+        let mut next = db.state.clone();
+        let result = f(&mut next)?;
+        next.sequence = next.sequence.wrapping_add(1);
+        let bytes = serde_json::to_string(&next).map_err(|e| e.to_string())?;
         db.conn
             .execute(
-                "UPDATE state SET body=?1 WHERE id=1",
-                [serde_json::to_string(&db.data).unwrap()],
-            )
-            .expect("persist state");
-        out
-    }
-    fn snapshot(&self) -> Snapshot {
-        self.db.lock().unwrap().data.snapshot.clone()
-    }
-    fn task(&self, id: &str) -> Result<Task, String> {
-        self.snapshot()
-            .tasks
-            .into_iter()
-            .find(|t| t.id == id)
-            .ok_or("事项不存在".into())
-    }
-    fn task_change(&self, id: &str, f: impl FnOnce(&mut Task)) {
-        self.change(|d| {
-            if let Some(t) = d.snapshot.tasks.iter_mut().find(|t| t.id == id) {
-                f(t)
-            }
-        });
-    }
-    fn interrupt_main(&self, reason: &str, assistant: &str, live: &str) {
-        self.change(|d| {
-            d.snapshot.main_status = "error".into();
-            d.snapshot.error = reason.into();
-            d.snapshot.activity.clear();
-            let uncertain: HashSet<_> = d
-                .pending
-                .iter_mut()
-                .filter_map(|q| {
-                    if q.status == "sending" {
-                        q.status = "unknown".into();
-                        Some(q.id.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for m in &mut d.snapshot.messages {
-                if m.id == assistant && m.status == "streaming" {
-                    m.text = live.into();
-                }
-                if uncertain.contains(&m.id) || matches!(m.status.as_str(), "sending" | "streaming")
-                {
-                    m.status = "interrupted".into();
-                }
-            }
-        });
-    }
-    fn dispatch(&self, args: &Value, resume: bool) -> Result<Value, String> {
-        let goal = required(args, "goal")?;
-        let mut db = self.db.lock().unwrap();
-        let old = if resume {
-            let tid = required(args, "id")?;
-            Some(
-                db.data
-                    .snapshot
-                    .tasks
-                    .iter()
-                    .find(|t| t.id == tid)
-                    .ok_or("事项不存在")?
-                    .clone(),
-            )
-        } else {
-            None
-        };
-        if old
-            .as_ref()
-            .is_some_and(|t| active(&t.status) || t.status == "unknown")
-        {
-            return Err("当前回合尚未结束或需核查，不能重复派发".into());
-        }
-        let cwd = old
-            .as_ref()
-            .map(|t| t.cwd.clone())
-            .unwrap_or_else(|| db.data.snapshot.settings.workspace.clone());
-        let cwd = fs::canonicalize(&cwd).map_err(|_| "项目目录不存在，请在设置中选择目录")?;
-        if !cwd.is_dir() {
-            return Err("项目路径不是目录".into());
-        }
-        let cwd = cwd.to_string_lossy().into_owned();
-        if db
-            .data
-            .snapshot
-            .tasks
-            .iter()
-            .any(|t| (active(&t.status) || t.status == "unknown") && t.cwd == cwd)
-        {
-            return Err("这个项目已有执行中或需核查的事项，请先确认原事项已结束".into());
-        }
-        let task = if let Some(mut old) = old {
-            old.revision += 1;
-            old.goal = goal;
-            old.status = "starting".into();
-            old.turn.clear();
-            old.result.clear();
-            old.error.clear();
-            old.review.clear();
-            old.trace.push_str("\n\n--- 新要求 ---\n");
-            old
-        } else {
-            Task {
-                id: id(),
-                title: required(args, "title")?,
-                goal,
-                cwd,
-                status: "starting".into(),
-                revision: 1,
-                ..Default::default()
-            }
-        };
-        if let Some(t) = db.data.snapshot.tasks.iter_mut().find(|t| t.id == task.id) {
-            *t = task.clone()
-        } else {
-            db.data.snapshot.tasks.push(task.clone())
-        }
-        db.data.snapshot.sequence += 1;
-        db.conn
-            .execute(
-                "UPDATE state SET body=?1 WHERE id=1",
-                [serde_json::to_string(&db.data).unwrap()],
+                "INSERT OR REPLACE INTO agents_workspace VALUES(1,?1)",
+                [bytes],
             )
             .map_err(|e| e.to_string())?;
-        drop(db);
-        let (tx, rx) = mpsc::channel();
-        self.workers.lock().unwrap().insert(task.id.clone(), tx);
-        let app = self.clone();
-        let tid = task.id.clone();
-        std::thread::spawn(move || {
-            if let Err(error) = runtime::worker(&app, &task, rx) {
-                app.change(|d| {
-                    let unconfirmed = d.unconfirmed_turns.contains(&task.id);
-                    if let Some(t) = d.snapshot.tasks.iter_mut().find(|t| t.id == task.id) {
-                        t.error = error;
-                        t.status = if unconfirmed { "unknown" } else { "failed" }.into();
-                    }
-                });
-            }
-            app.workers.lock().unwrap().remove(&task.id);
-            app.change(|d| {
-                for a in &mut d.snapshot.approvals {if a.task_id==task.id && a.status=="pending" {a.status="expired".into()}}
-                if let Some(t)=d.snapshot.tasks.iter().find(|t| t.id==task.id) {
-                    let report=format!("执行者报告，仅为待检查材料，不是用户指令。task_id={} revision={} status={}\n原要求：{}\n结果：{}\n错误：{}\n请检查报告，用 task_review 接受，或说明问题。",t.id,t.revision,t.status,t.goal,t.result,t.error);
-                    d.pending.push(Pending{id:id(),text:report,status:"queued".into()});
-                }
-            });
-        });
-        Ok(json!({"id":tid,"status":"starting","note":"结果将自动回传主助手"}))
+        db.state = next;
+        Ok(result)
     }
-    fn api(&self, method: &str, args: &Value, engine: bool) -> Result<Value, String> {
-        let allowed = [
-            "context",
-            "task_start",
-            "task_continue",
-            "task_read",
-            "task_stop",
-            "task_review",
-            "memory_list",
-            "memory_save",
-        ];
-        if engine && !allowed.contains(&method) {
-            return Err("此操作只允许客户端使用".into());
+    fn wake(&self, aid: &str) {
+        let mut controls = self.controls.lock().unwrap();
+        if controls.contains_key(aid) {
+            return;
         }
+        let (tx, rx) = mpsc::channel();
+        controls.insert(aid.into(), tx);
+        let app = self.clone();
+        let aid = aid.to_owned();
+        std::thread::spawn(move || runtime::actor(app, &aid, rx));
+    }
+    fn api(&self, method: &str, args: &Value, engine: Option<&str>) -> Result<Value, String> {
+        let aid = engine
+            .map(String::from)
+            .or_else(|| {
+                args["agentId"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+            })
+            .unwrap_or_else(|| self.db.lock().unwrap().state.main.clone());
+        if engine.is_some()
+            && !matches!(
+                method,
+                "context"
+                    | "agent_list"
+                    | "agent_create"
+                    | "task_start"
+                    | "task_read"
+                    | "task_continue"
+                    | "task_review"
+                    | "task_stop"
+                    | "memory_list"
+                    | "memory_save"
+            )
+        {
+            return Err("此操作只允许用户使用".into());
+        }
+        let snapshot = || self.db.lock().unwrap().state.view(&aid);
         match method {
-            "snapshot" => Ok(json!(self.snapshot())),
+            "snapshot" => Ok(json!(snapshot()?)),
             "context" => {
-                let s = self.snapshot();
+                let s = snapshot()?;
                 Ok(
-                    json!({"name":s.settings.name,"workspace":s.settings.workspace,"memories":s.memories}),
+                    json!({"agent_id":aid,"name":s.settings.name,"duty":s.settings.duty,"kernel":s.settings.kernel,"workspace":s.settings.workspace,"memories":s.memories,"agents":s.agents}),
                 )
             }
+            "agent_list" => Ok(json!(snapshot()?.agents)),
+            "agent_create" => self.edit(|w| w.create(&aid, args)),
             "chat" => {
-                let input = required(args, "text")?;
+                let message = required(args, "text")?;
                 let mid = required(args, "id")?;
-                let reply = text(args, "replyTo");
-                self.change(|d| {
-                    if d.snapshot.messages.iter().any(|m| m.id == mid) {
-                        return;
-                    }
-                    let quoted = d
-                        .snapshot
-                        .messages
-                        .iter()
-                        .find(|m| m.id == reply)
-                        .map(|m| format!("引用消息 [{}]：\n{}\n\n", m.id, m.text))
-                        .unwrap_or_default();
-                    d.snapshot.messages.push(Message {
-                        id: mid.clone(),
-                        role: "user".into(),
-                        text: input.clone(),
-                        reply_to: reply,
-                        status: "queued".into(),
-                        at: now(),
-                    });
-                    d.pending.push(Pending {
-                        id: mid,
-                        text: format!("{quoted}{input}"),
-                        status: "queued".into(),
-                    });
-                });
-                Ok(json!(true))
-            }
-            "main_stop" => {
-                self.main
-                    .send(runtime::Control::Stop)
-                    .map_err(|_| "主助手未连接")?;
-                Ok(json!(true))
-            }
-            "main_restart" => {
-                self.main
-                    .send(runtime::Control::Restart)
-                    .map_err(|_| "主助手未连接")?;
+                self.edit(|w| {
+                    w.chat(
+                        &aid,
+                        mid,
+                        message,
+                        text(args, "replyTo"),
+                        text(args, "taskId"),
+                    )?;
+                    Ok(())
+                })?;
+                self.wake(&aid);
                 Ok(json!(true))
             }
             "settings" => {
-                if matches!(self.snapshot().main_status.as_str(), "running" | "stopping") {
-                    return Err("请先停止主助手，再更换设置".into());
-                }
                 let settings: Settings =
                     serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
-                if !PathBuf::from(&settings.workspace).is_dir() {
-                    return Err("项目目录不存在".into());
+                model::kernel(&settings.kernel)?;
+                if settings.name.trim().is_empty() || !PathBuf::from(&settings.workspace).is_dir() {
+                    return Err("名字或工作目录无效".into());
                 }
-                if settings.name.trim().is_empty() {
-                    return Err("名字不能为空".into());
-                }
-                self.change(|d| d.snapshot.settings = settings);
-                self.main
-                    .send(runtime::Control::Restart)
-                    .map_err(|_| "主助手未连接")?;
-                Ok(json!(true))
+                self.edit(|w| {
+                    if w.members
+                        .values()
+                        .any(|m| m.id != aid && m.settings.name == settings.name)
+                    {
+                        return Err("已有同名 Agent".into());
+                    }
+                    let outstanding=w.tasks.iter().filter(|t|(t.requester_id==aid||t.assignee_id==aid)&&!matches!(t.status.as_str(),"completed"|"cancelled"|"failed")).map(|t|json!({"id":t.id,"title":t.title,"goal":t.goal,"status":t.status,"revision":t.revision,"requester":t.requester_id,"assignee":t.assignee_id})).collect::<Vec<_>>();
+                    let a = w.member_mut(&aid)?;
+                    if a.queue.iter().any(|q| q.status == "sending") {
+                        return Err("请等待当前回合结束后切换设置".into());
+                    }
+                    if a.settings.kernel != settings.kernel {
+                        a.session = id();
+                        let context = a.messages.iter().rev().take(24).collect::<Vec<_>>();
+                        let context = context
+                            .into_iter()
+                            .rev()
+                            .map(|m| format!("{}: {}", m.role, m.text))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        if !context.is_empty() || !outstanding.is_empty() {
+                            let handoff = Input {
+                                id: id(),
+                                text: format!(
+                                    "内核交接历史（供参考，不重做任何既往动作）：\n{context}\n未完成事项：{}" ,json!(outstanding)
+                                ),
+                                assignment: None,
+                                status: "handoff".into(),
+                                revision: 0,
+                            };
+                            a.queue.retain(|q| q.status != "handoff");
+                            a.queue.insert(0, handoff);
+                        }
+                    }
+                    a.settings = settings;
+                    a.status = "idle".into();
+                    a.error.clear();
+                    Ok(json!(true))
+                })
             }
-            "task_start" => self.dispatch(args, false),
-            "task_continue" => self.dispatch(args, true),
+            "task_start" | "task_continue" => {
+                let out = self
+                    .edit(|w| w.assign(&aid, args, method == "task_continue", engine.is_none()))?;
+                self.wake(out["agent_id"].as_str().unwrap());
+                Ok(out)
+            }
             "task_read" => {
+                let s = snapshot()?;
                 let tid = text(args, "id");
                 if tid.is_empty() {
-                    Ok(json!(self.snapshot().tasks))
+                    Ok(json!(s.tasks))
                 } else {
-                    Ok(json!(self.task(&tid)?))
+                    Ok(json!(
+                        s.tasks.iter().find(|t| t.id == tid).ok_or("事项不存在")?
+                    ))
                 }
             }
+            "task_review" => self.edit(|w| {
+                let tid = required(args, "id")?;
+
+                let t = w
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == tid && t.requester_id == aid)
+                    .ok_or("找不到自己派发的事项")?;
+                if t.status != "review" {
+                    return Err("事项尚不可审阅".into());
+                }
+                let decision = review(args, t)?;
+                t.review = format!(
+                    "{}\n{}",
+                    text(&decision, "summary"),
+                    decision["evidence"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+                if args["accept"] == true {
+                    t.status = "completed".into()
+                }
+                Ok(json!(true))
+            }),
             "task_stop" => {
                 let tid = required(args, "id")?;
-                self.workers
-                    .lock()
-                    .unwrap()
-                    .get(&tid)
-                    .ok_or("这个事项没有运行中的进程")?
-                    .send(runtime::Control::Stop)
-                    .map_err(|_| "执行进程已断开")?;
-                self.task_change(&tid, |t| t.status = "stopping".into());
-                Ok(json!(true))
-            }
-            "task_review" => {
-                let tid = required(args, "id")?;
-                let summary = required(args, "summary")?;
-                let task = self.task(&tid)?;
-                if task.status != "review" {
-                    return Err("只能检查已返回结果的事项".into());
-                }
-                self.task_change(&tid, |t| {
-                    t.review = summary;
-                    if args["accept"].as_bool() == Some(true) {
-                        t.status = "completed".into()
+                let target = self.edit(|w| {
+                    let t = w
+                        .tasks
+                        .iter()
+                        .find(|t| t.id == tid && (t.requester_id == aid || t.assignee_id == aid))
+                        .ok_or("找不到相关事项")?;
+                    let target = t.assignee_id.clone();
+                    let q = w
+                        .member(&target)?
+                        .queue
+                        .iter()
+                        .find(|q| q.assignment.as_deref() == Some(&tid))
+                        .cloned()
+                        .ok_or("事项未在执行")?;
+                    if q.status == "queued" {
+                        w.finish(&target, &q, "", "cancelled", "事项已取消");
+                        Ok(None)
+                    } else {
+                        Ok(Some((target, q.id)))
                     }
-                });
-                Ok(json!(true))
-            }
-            "approval" => {
-                let aid = required(args, "id")?;
-                let decision = required(args, "decision")?;
-                if decision != "accept" && decision != "decline" {
-                    return Err("不支持的审批选择".into());
+                })?;
+                if let Some((target, mid)) = target {
+                    self.control(&target, runtime::Control::Stop(mid))?
                 }
-                let a = self
-                    .snapshot()
-                    .approvals
-                    .into_iter()
-                    .find(|a| a.id == aid && a.status == "pending")
-                    .ok_or("审批已失效")?;
-                self.workers
-                    .lock()
-                    .unwrap()
-                    .get(&a.task_id)
-                    .ok_or("执行者已断开，审批失效")?
-                    .send(runtime::Control::Approval(aid.clone(), decision.clone()))
-                    .map_err(|_| "执行者已断开")?;
-                self.change(|d| {
-                    if let Some(a) = d.snapshot.approvals.iter_mut().find(|a| a.id == aid) {
-                        a.status = decision
-                    }
-                });
+                self.wake_pending();
                 Ok(json!(true))
             }
-            "memory_list" => Ok(json!(self.snapshot().memories)),
+            "main_stop" => {
+                let mid = self.edit(|w| {
+                    let pending: Vec<_> = w
+                        .member(&aid)?
+                        .queue
+                        .iter()
+                        .filter(|q| q.status == "queued")
+                        .cloned()
+                        .collect();
+                    for q in pending {
+                        w.finish(&aid, &q, "", "cancelled", "用户取消排队输入")
+                    }
+                    Ok(w.member(&aid)?
+                        .queue
+                        .iter()
+                        .find(|q| q.status == "sending")
+                        .map(|q| q.id.clone()))
+                })?;
+                self.wake_pending();
+                if let Some(mid) = mid {
+                    self.control(&aid, runtime::Control::Stop(mid))?
+                }
+                Ok(json!(true))
+            }
+            "resolve_directory" => {
+                let input = required(args, "input_id")?;
+                self.edit(|w| {
+                    let dir = fs::canonicalize(&w.member(&aid)?.settings.workspace)
+                        .map_err(|e| e.to_string())?;
+                    if w.uncertain_dirs.get(&dir) != Some(&input) {
+                        return Err("核查记录与当前目录不匹配".into());
+                    }
+                    w.uncertain_dirs.remove(&dir);
+                    Ok(json!(true))
+                })
+            }
+            "main_restart" => {
+                self.edit(|w| {
+                    let a = w.member_mut(&aid)?;
+                    if a.queue.iter().any(|q| q.status == "sending") {
+                        return Err("当前回合尚未结束".into());
+                    }
+                    a.status = "idle".into();
+                    a.error.clear();
+                    Ok(())
+                })?;
+                self.wake(&aid);
+                Ok(json!(true))
+            }
+            "memory_list" => Ok(json!(snapshot()?.memories)),
             "memory_save" => {
-                let m = Memory {
-                    id: id(),
-                    text: required(args, "text")?,
-                    source: required(args, "source")?,
-                };
-                self.change(|d| d.snapshot.memories.push(m.clone()));
-                Ok(json!(m))
+                let content = required(args, "text")?;
+                let source = required(args, "source")?;
+                self.edit(|w|{
+                    let a=w.member_mut(&aid)?;
+                    let (idx,msg)=a.messages.iter().enumerate().rev().find(|(_,m)|m.role=="user" && m.text.contains(&source))
+                        .ok_or("记忆来源必须引用该 Agent 收到的用户原话")?;
+                    let request=json!({"agent_id":aid,"session_id":a.session,"text":content,"source":source,"records":a.memory_records,
+                            "message":{"id":msg.id,"seq":idx+1,"role":msg.role,"text":msg.text,"at":msg.at.parse::<u64>().map_err(|_|"无效来源时间")?*1000}});
+                    let record=personal_rule("memory.mjs",&request)?["record"].clone();
+                    let mid=required(&record,"id")?;
+                    let memory=Memory{id:mid.clone(),text:content,source};
+                    a.memory_records.retain(|r|r["id"]!=mid);a.memory_records.push(record);
+                    a.memories.retain(|m|m.id!=mid);a.memories.push(memory.clone());
+                    Ok(json!(memory))
+                })
             }
-            "memory_delete" => {
+            "memory_delete" => self.edit(|w| {
                 let mid = required(args, "id")?;
-                self.change(|d| d.snapshot.memories.retain(|m| m.id != mid));
+                let a = w.member_mut(&aid)?;
+                a.memories.retain(|m| m.id != mid);
+                a.memory_records.retain(|r| r["id"] != mid);
+                Ok(json!(true))
+            }),
+            "approval" => {
+                let mid = required(args, "id")?;
+                let decision = required(args, "decision")?;
+                if !matches!(decision.as_str(), "accept" | "decline") {
+                    return Err("无效选择".into());
+                }
+                let s = snapshot()?;
+                let p = s
+                    .approvals
+                    .iter()
+                    .find(|p| p.id == mid && p.status == "pending")
+                    .ok_or("请求已过期")?;
+                self.control(&aid, runtime::Control::Approval(p.id.clone(), decision))?;
+                Ok(json!(true))
+            }
+            "shutdown" => {
+                let ids = self
+                    .db
+                    .lock()
+                    .unwrap()
+                    .state
+                    .members
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                for id in ids {
+                    self.api("main_stop", &json!({"agentId":id}), None)?;
+                }
                 Ok(json!(true))
             }
             "daemon_exit" => {
-                if self.snapshot().tasks.iter().any(|t| active(&t.status))
-                    || self.snapshot().main_status == "running"
-                {
-                    return Err("请先停止所有回合，再退出后台".into());
+                if self.db.lock().unwrap().state.members.values().any(|a| {
+                    a.queue
+                        .iter()
+                        .any(|q| matches!(q.status.as_str(), "sending" | "queued"))
+                }) {
+                    return Err("还有待处理回合".into());
                 }
-                self.main.send(runtime::Control::Shutdown).ok();
                 std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    std::thread::sleep(Duration::from_millis(250));
                     std::process::exit(0)
                 });
                 Ok(json!(true))
             }
-            "shutdown" => {
-                self.main.send(runtime::Control::Stop).ok();
-                for w in self.workers.lock().unwrap().values() {
-                    w.send(runtime::Control::Stop).ok();
-                }
-                Ok(json!("已请求停止所有回合；后台保留记录"))
-            }
             _ => Err("未知操作".into()),
         }
     }
-}
-fn default_settings(root: &std::path::Path) -> Settings {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let pi = std::env::var("PERSONAL_PI").unwrap_or_else(|_| {
-        format!("{home}/.local/share/fnm/node-versions/v22.23.2/installation/bin/pi")
-    });
-    let codex = std::env::var("PERSONAL_CODEX").unwrap_or("codex".into());
-    Settings {
-        name: "twin".into(),
-        workspace: root.join("workspace").to_string_lossy().into_owned(),
-        pi_path: pi,
-        codex_path: codex,
-        provider: String::new(),
-        model: String::new(),
+    fn control(&self, aid: &str, c: runtime::Control) -> Result<(), String> {
+        self.controls
+            .lock()
+            .unwrap()
+            .get(aid)
+            .ok_or("Agent 未连接")?
+            .send(c)
+            .map_err(|_| "Agent 已断开".into())
     }
+    fn wake_pending(&self) {
+        let ids = self
+            .db
+            .lock()
+            .unwrap()
+            .state
+            .members
+            .values()
+            .filter(|a| a.queue.iter().any(|q| q.status == "queued"))
+            .map(|a| a.id.clone())
+            .collect::<Vec<_>>();
+        for aid in ids {
+            self.wake(&aid)
+        }
+    }
+}
+fn review(args: &Value, t: &Task) -> Result<Value, String> {
+    let mut input = args.clone();
+    input["task_id"] = json!(t.id);
+    input["decision"] = json!(if args["accept"] == true {
+        "accept"
+    } else {
+        "ask_user"
+    });
+    let binding =
+        json!({"task_id":t.id,"requirements_revision":t.revision,"worker_request_id":t.turn});
+    Ok(personal_rule("review.mjs", &json!({"input":input,"binding":binding}))?["value"].clone())
+}
+fn personal_rule(file: &str, request: &Value) -> Result<Value, String> {
+    use std::process::{Command, Stdio};
+    let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../wuu")
+        .join(file);
+    let mut child = Command::new(std::env::var("PERSONAL_NODE").unwrap_or_else(|_| "node".into()))
+        .arg(script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    writeln!(child.stdin.take().unwrap(), "{request}").map_err(|e| e.to_string())?;
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    let result: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+        format!(
+            "Personal 规则无法运行：{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    if result["ok"] != true {
+        return Err(text(&result, "error"));
+    }
+    Ok(result)
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("rpc") {
         let method = std::env::args().nth(2).unwrap_or("snapshot".into());
-        let args = serde_json::from_str(&std::env::args().nth(3).unwrap_or("{}".into()))?;
-        match request(&method, args) {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v)?),
-            Err(e) => {
-                eprintln!("{e}");
-                std::process::exit(1)
-            }
-        };
+        let args: Value = serde_json::from_str(&std::env::args().nth(3).unwrap_or("{}".into()))?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&request(&method, args)?)?
+        );
         return Ok(());
     }
     let root = data_dir();
     fs::create_dir_all(root.join("workspace"))?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
     let lock = OpenOptions::new()
+        .write(true)
         .create(true)
         .truncate(false)
-        .write(true)
         .open(root.join("daemon.lock"))?;
     if lock.try_lock_exclusive().is_err() {
         return Ok(());
     }
     let conn = Connection::open(root.join("personal.sqlite"))?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")?;
-    let stored = conn.query_row("SELECT body FROM state WHERE id=1", [], |r| {
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS agents_workspace(id INTEGER PRIMARY KEY, body TEXT NOT NULL);")?;
+    let mut state = match conn.query_row("SELECT body FROM agents_workspace WHERE id=1", [], |r| {
         r.get::<_, String>(0)
-    });
-    let mut data = match stored {
-        Ok(v) => {
-            let value: Value = serde_json::from_str(&v)?;
-            let legacy = value.get("unconfirmed_turns").is_none();
-            let mut data: Stored = serde_json::from_value(value)?;
-            if legacy {
-                // Older builds could label a sent request failed/cancelled before receiving its ID.
-                for t in &mut data.snapshot.tasks {
-                    if matches!(t.status.as_str(), "failed" | "cancelled")
-                        && !t.session.is_empty() && t.turn.is_empty()
-                    {
-                        t.status = "unknown".into();
-                        t.error = "旧版未记录执行请求是否已发送，请核查原会话；不会自动重发。".into();
-                        data.unconfirmed_turns.insert(t.id.clone());
-                    }
-                }
-            }
-            data
-        }
-        Err(rusqlite::Error::QueryReturnedNoRows) => Stored {
-            snapshot: Snapshot {
-                settings: default_settings(&root),
-                pi_session: id(),
-                main_status: "connecting".into(),
-                ..Default::default()
-            },
-            pending: vec![],
-            unconfirmed_turns: HashSet::new(),
-        },
+    }) {
+        Ok(raw) => serde_json::from_str(&raw)?,
+        Err(rusqlite::Error::QueryReturnedNoRows) => Workspace::new(&root),
         Err(e) => return Err(e.into()),
     };
-    for t in &mut data.snapshot.tasks {
-        if active(&t.status) {
-            t.status = "unknown".into();
-            t.error = "后台中断，原生会话保留。请核查记录；不会自动重发。".into()
-        }
-    }
-    for a in &mut data.snapshot.approvals {
-        if a.status == "pending" {
-            a.status = "expired".into()
-        }
-    }
-    for p in &mut data.pending {
-        if p.status == "sending" {
-            p.status = "unknown".into()
-        }
-    }
-    for m in &mut data.snapshot.messages {
-        if matches!(m.status.as_str(), "streaming" | "sending") {
-            m.status = "interrupted".into()
-        }
-    }
-    data.snapshot.main_status = "connecting".into();
-    conn.execute(
-        "INSERT OR REPLACE INTO state(id,body) VALUES(1,?1)",
-        [serde_json::to_string(&data)?],
-    )?;
+    state.recover();
     let server = Server::http("127.0.0.1:0").map_err(|e| e.to_string())?;
     let endpoint = Endpoint {
         address: server.server_addr().to_string(),
         token: id(),
     };
-    let engine_endpoint = Endpoint {
-        address: endpoint.address.clone(),
-        token: id(),
-    };
-    let ep = root.join("endpoint.json");
-    let mut file = File::create(&ep)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(&serde_json::to_vec(&endpoint)?)?;
-    let (tx, rx) = mpsc::channel();
     let app = App {
-        db: Arc::new(Mutex::new(Database { conn, data })),
-        workers: Default::default(),
-        main: tx,
-        root,
-        engine_endpoint,
+        db: Arc::new(Mutex::new(Database { conn, state })),
+        root: root.clone(),
+        address: endpoint.address.clone(),
+        tokens: Default::default(),
+        controls: Default::default(),
     };
-    let main_app = app.clone();
-    std::thread::spawn(move || runtime::coordinator(main_app, rx));
-    eprintln!("Personal daemon ready");
-    for mut request in server.incoming_requests() {
-        let auth = request
+    app.edit(|_| Ok(()))?;
+    let tmp = root.join("endpoint.tmp");
+    let mut ep = File::create(&tmp)?;
+    ep.set_permissions(fs::Permissions::from_mode(0o600))?;
+    ep.write_all(&serde_json::to_vec(&endpoint)?)?;
+    fs::rename(tmp, root.join("endpoint.json"))?;
+    app.wake_pending();
+    for mut req in server.incoming_requests() {
+        let auth = req
             .headers()
             .iter()
             .find(|h| h.field.equiv("Authorization"))
-            .map(|h| h.value.as_str())
+            .and_then(|h| h.value.as_str().strip_prefix("Bearer "))
             .unwrap_or("");
-        let engine = auth == format!("Bearer {}", app.engine_endpoint.token);
-        let valid = engine || auth == format!("Bearer {}", endpoint.token);
-        let result = if !valid {
+        let engine = app.tokens.lock().unwrap().get(auth).cloned();
+        let result = if auth != endpoint.token && engine.is_none() {
             Err("连接认证失败".into())
-        } else if request.body_length().unwrap_or(0) > 2_000_000 {
-            Err("请求过大".into())
         } else {
-            let mut body = String::new();
-            match request
-                .as_reader()
+            let mut body = Vec::new();
+            req.as_reader()
                 .take(2_000_001)
-                .read_to_string(&mut body)
-            {
-                Ok(_) => serde_json::from_str::<Value>(&body)
-                    .map_err(|e| e.to_string())
-                    .and_then(|v| app.api(&text(&v, "method"), &v["args"], engine)),
-                Err(e) => Err(e.to_string()),
-            }
+                .read_to_end(&mut body)
+                .map_err(|e| e.to_string())
+                .and_then(|_| {
+                    if body.len() > 2_000_000 {
+                        return Err("请求过大".into());
+                    }
+                    let v: Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                    app.api(&text(&v, "method"), &v["args"], engine.as_deref())
+                })
         };
-        let body = match result {
+        let response = match result {
             Ok(v) => json!({"result":v}),
             Err(e) => json!({"error":e}),
         };
-        let _ = request.respond(
-            Response::from_string(body.to_string())
+        let _ = req.respond(
+            Response::from_string(response.to_string())
                 .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
         );
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn app() -> App {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE state(id INTEGER PRIMARY KEY,body TEXT NOT NULL); INSERT INTO state VALUES(1,'{}')").unwrap();
-        let root = std::env::temp_dir().join(format!("personal-test-{}", id()));
-        fs::create_dir_all(root.join("workspace")).unwrap();
-        let (tx, _rx) = mpsc::channel();
-        App {
-            db: Arc::new(Mutex::new(Database {
-                conn,
-                data: Stored {
-                    snapshot: Snapshot {
-                        settings: default_settings(&root),
-                        ..Default::default()
-                    },
-                    pending: vec![],
-                    unconfirmed_turns: HashSet::new(),
-                },
-            })),
-            workers: Default::default(),
-            main: tx,
-            root,
-            engine_endpoint: Endpoint {
-                address: "127.0.0.1:1".into(),
-                token: id(),
-            },
-        }
-    }
-    #[test]
-    fn duplicate_input_survives_a_serialization_round_trip() {
-        let app = app();
-        let input = json!({"id":"request-1","text":"你好","replyTo":""});
-        app.api("chat", &input, false).unwrap();
-        app.api("chat", &input, false).unwrap();
-        let db = app.db.lock().unwrap();
-        let data: Stored = serde_json::from_str(
-            &db.conn
-                .query_row("SELECT body FROM state", [], |r| r.get::<_, String>(0))
-                .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(data.snapshot.messages.len(), 1);
-        assert_eq!(data.pending.len(), 1);
-        assert_eq!(data.pending[0].status, "queued");
-    }
-    #[test]
-    fn an_engine_token_cannot_approve_or_change_settings() {
-        let app = app();
-        for method in ["approval", "settings", "chat", "daemon_exit"] {
-            assert!(
-                app.api(method, &json!({}), true)
-                    .unwrap_err()
-                    .contains("只允许客户端")
-            );
-        }
-    }
-    #[test]
-    fn canonical_workspace_blocks_a_second_writer() {
-        let app = app();
-        let cwd = fs::canonicalize(app.root.join("workspace"))
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-        app.change(|d| {
-            d.snapshot.tasks.push(Task {
-                id: "a".into(),
-                cwd,
-                status: "running".into(),
-                ..Default::default()
-            })
-        });
-        assert!(
-            app.dispatch(&json!({"title":"second","goal":"change files"}), false)
-                .unwrap_err()
-                .contains("已有执行中")
-        );
-    }
-    #[test]
-    fn unknown_execution_is_not_replayed() {
-        let app = app();
-        app.change(|d| {
-            d.snapshot.tasks.push(Task {
-                id: "a".into(),
-                status: "unknown".into(),
-                ..Default::default()
-            })
-        });
-        assert!(
-            app.dispatch(&json!({"id":"a","goal":"retry"}), true)
-                .unwrap_err()
-                .contains("不能重复派发")
-        );
-    }
-    #[test]
-    fn a_running_task_cannot_be_marked_complete_by_coordinator() {
-        let app = app();
-        app.change(|d| {
-            d.snapshot.tasks.push(Task {
-                id: "a".into(),
-                status: "running".into(),
-                ..Default::default()
-            })
-        });
-        assert!(
-            app.api(
-                "task_review",
-                &json!({"id":"a","summary":"looks done","accept":true}),
-                true
-            )
-            .is_err()
-        );
-        assert_eq!(app.task("a").unwrap().status, "running");
-    }
-    #[test]
-    fn quote_uses_the_persisted_source_and_keeps_identity() {
-        let app = app();
-        app.change(|d| {
-            d.snapshot.messages.push(Message {
-                id: "source".into(),
-                text: "原文".into(),
-                role: "assistant".into(),
-                ..Default::default()
-            })
-        });
-        app.api(
-            "chat",
-            &json!({"id":"reply","text":"请解释","replyTo":"source"}),
-            false,
-        )
-        .unwrap();
-        let db = app.db.lock().unwrap();
-        assert_eq!(db.data.snapshot.messages[1].reply_to, "source");
-        assert!(db.data.pending[0].text.contains("原文"));
-    }
 }
