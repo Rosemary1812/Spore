@@ -33,7 +33,7 @@ for (const appearance of ["light", "dark"] satisfies ("light" | "dark")[]) {
     await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("id:task-panel"));
     await app.press("id:avatar");
-    await app.press("助手设置");
+    await app.waitFor("id:settings-panel");
     expect(app.shows("Pi 程序路径")).toBe(false);
     await app.press("模型与连接设置 ›");
     await app.press("pi");

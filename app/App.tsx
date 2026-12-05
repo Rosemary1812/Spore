@@ -10,7 +10,7 @@ type State = Awaited<ReturnType<typeof Personal.snapshot>>;
 type Message = State["messages"][number];
 type Task = State["tasks"][number];
 type Settings = State["settings"];
-type Panel = "closed" | "profile" | "settings" | "identity" | "memory";
+type Panel = "closed" | "profile" | "identity" | "memory";
 const dark = () => colorScheme() === "dark";
 const c = {
   get paper() { return dark() ? "#19191c" : "#faf9f7"; },
@@ -44,35 +44,35 @@ function Field(p: { label: string; value: string; onChange: (v: string) => void;
 function SettingsPanel(p: { value: Settings; identity: boolean; save: (s: Settings) => Promise<void>; close: () => void }) {
   const name = signal(p.value.name), workspace = signal(p.value.workspace), pi = signal(p.value.piPath), codex = signal(p.value.codexPath), provider = signal(p.value.provider), model = signal(p.value.model);
   const duty = signal(p.value.duty), kernel = signal(p.value.kernel);
-  const advanced = signal(false), saving = signal(false), error = signal("");
+  const advanced = signal(false), saving = signal(false), saved = signal(false), error = signal("");
   async function save() {
-    saving.set(true);
-    try { await p.save({ ...p.value, name: name().trim() || p.value.name, duty: duty().trim(), kernel: kernel(), workspace: workspace(), piPath: pi(), codexPath: codex(), provider: provider(), model: model() }); p.close(); }
+    saving.set(true); error.set(""); saved.set(false);
+    try { await p.save({ ...p.value, name: name().trim() || p.value.name, duty: duty().trim(), kernel: kernel(), workspace: workspace(), piPath: pi(), codexPath: codex(), provider: provider(), model: model() }); saved.set(true); p.close(); }
     catch (e) { error.set(String(e)); } finally { saving.set(false); }
   }
   const content = <>
-    <View style={row}><Text style={{ flex: 1, fontSize: 18, fontWeight: "600", color: c.text }}>{p.identity ? "Agent 身份" : "助手设置"}</Text><Action label={p.identity ? "关闭设置" : "返回侧栏"} icon={p.identity ? "×" : "‹"} onPress={p.close} /></View>
-    <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 16 }}>
+    <If when={p.identity}><View style={row}><Text style={{ flex: 1, fontSize: 18, fontWeight: "600", color: c.text }}>Agent 身份</Text><Action label="关闭设置" icon="×" onPress={p.close} /></View></If>
+    <View style={{ gap: 16 }}>
       <If when={p.identity} else={<View style={{ gap: 14 }}>
         <Text style={{ fontSize: 12, color: c.muted }}>Agent 内核</Text>
-        <View style={row}><Each of={["wuu", "codex", "claude", "pi"]}>{k => <Action label={k()} primary={kernel() === k()} onPress={() => kernel.set(k())} />}</Each></View>
-        <Field label="工作目录" value={workspace()} onChange={workspace.set} />
-        <Action label="选择文件夹…" onPress={() => { void Personal.chooseWorkspace().then(path => { if (path) workspace.set(path); }).catch(e => error.set(String(e))); }} />
+        <View style={row}><Each of={["wuu", "codex", "claude", "pi"]}>{k => <Action label={k()} primary={kernel() === k()} onPress={() => { kernel.set(k()); saved.set(false); }} />}</Each></View>
+        <Field label="工作目录" value={workspace()} onChange={v => { workspace.set(v); saved.set(false); }} />
+        <Action label="选择文件夹…" onPress={() => { void Personal.chooseWorkspace().then(path => { if (path) { workspace.set(path); saved.set(false); } }).catch(e => error.set(String(e))); }} />
         <Text style={{ fontSize: 12, lineHeight: 19, color: c.muted }}>执行助手在这个目录处理任务，需要额外权限时会请你确认。</Text>
         <Action label={advanced() ? "收起模型与连接设置" : "模型与连接设置 ›"} onPress={() => advanced.set(!advanced())} />
         <If when={advanced()}><View style={{ gap: 14 }}>
-          <If when={kernel() === "pi"}><Field label="Pi 程序路径" value={pi()} onChange={pi.set} /></If><If when={kernel() === "codex"}><Field label="Codex 程序路径" value={codex()} onChange={codex.set} /></If>
-          <If when={kernel() === "pi"}><Field label="模型提供方" value={provider()} onChange={provider.set} placeholder="使用 Pi 默认配置" /><Field label="模型" value={model()} onChange={model.set} placeholder="使用 Pi 默认模型" /></If>
+          <If when={kernel() === "pi"}><Field label="Pi 程序路径" value={pi()} onChange={v => { pi.set(v); saved.set(false); }} /></If><If when={kernel() === "codex"}><Field label="Codex 程序路径" value={codex()} onChange={v => { codex.set(v); saved.set(false); }} /></If>
+          <If when={kernel() === "pi"}><Field label="模型提供方" value={provider()} onChange={v => { provider.set(v); saved.set(false); }} placeholder="使用 Pi 默认配置" /><Field label="模型" value={model()} onChange={v => { model.set(v); saved.set(false); }} placeholder="使用 Pi 默认模型" /></If>
           <Text style={{ fontSize: 12, color: c.muted }}>使用本机登录信息。更换内核后，身份和事项继续保留。</Text>
         </View></If>
       </View>}><View style={{ alignItems: "center", paddingBottom: 8 }}><Avatar size={80} state="idle" static /></View><Field label="职责" value={duty()} onChange={duty.set} /><Field label="名字" focus value={name()} onChange={name.set} /></If>
       <If when={error()}><Text style={{ fontSize: 13, color: "#b45147" }}>{error()}</Text></If>
-    </Scroll>
-    <Action label={saving() ? "正在保存…" : "保存"} primary disabled={saving()} onPress={() => { void save(); }} />
+    </View>
+    <Action label={saving() ? "正在保存…" : saved() ? "已保存" : "保存"} primary disabled={saving()} onPress={() => { void save(); }} />
   </>;
   return p.identity
     ? <Dialog testID="settings-panel" accessibilityLabel="编辑助手" onOpenChange={e => { if (!e.open) p.close(); }} backdropStyle={{ backgroundColor: "#00000025" }} style={{ width: 360, maxWidth: "92%", maxHeight: "85%", padding: 24, gap: 18, borderRadius: 24, backgroundColor: c.card }}>{content}</Dialog>
-    : <View testID="settings-panel" style={{ flex: 1, gap: 18 }}>{content}</View>;
+    : <View testID="settings-panel" style={{ gap: 18 }}>{content}</View>;
 }
 function App() {
   const agentId = signal(""), rosterOpen = signal(false), roster = signal<State["agents"]>([]);
@@ -245,7 +245,7 @@ function App() {
         <Button accessibilityLabel="编辑助手" hoverStyle={{ backgroundColor: c.bubble }} onPress={() => panel.set("identity")} style={{ paddingHorizontal: 10, paddingVertical: 2, borderRadius: 12, backgroundColor: c.card }}><Text style={{ fontSize: 12, color: c.text }}>{state()?.settings.name ?? "小满"}</Text></Button>
       </View></If>
     </View>
-    <If when={notice() || connectionError() || state()?.error || ["connecting", "stopping"].includes(state()?.mainStatus ?? "")}><View style={{ ...row, paddingHorizontal: 20, paddingVertical: 8, backgroundColor: dark() ? "#392a28" : "#fbefec" }}><Text style={{ flex: 1, fontSize: 12, color: "#b45147", numberOfLines: 3 }}>{notice() || connectionError() || state()?.error || (state()?.mainStatus === "stopping" ? "正在等待停止确认。无响应时可强制重连，未确认的输入不会重发。" : "正在连接…")}</Text><Action id="reconnect" label={state()?.mainStatus === "stopping" ? "强制重连" : "重连"} onPress={() => { void act(() => Personal.reconnect(agentId())); }} /><Action label="设置" onPress={() => panel.set("settings")} /></View></If>
+    <If when={notice() || connectionError() || state()?.error || ["connecting", "stopping"].includes(state()?.mainStatus ?? "")}><View style={{ ...row, paddingHorizontal: 20, paddingVertical: 8, backgroundColor: dark() ? "#392a28" : "#fbefec" }}><Text style={{ flex: 1, fontSize: 12, color: "#b45147", numberOfLines: 3 }}>{notice() || connectionError() || state()?.error || (state()?.mainStatus === "stopping" ? "正在等待停止确认。无响应时可强制重连，未确认的输入不会重发。" : "正在连接…")}</Text><Action id="reconnect" label={state()?.mainStatus === "stopping" ? "强制重连" : "重连"} onPress={() => { void act(() => Personal.reconnect(agentId())); }} /><Action label="设置" onPress={() => { selected.set(""); panel.set("profile"); }} /></View></If>
     <If when={mainMessages().length > 0} else={<View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, paddingHorizontal: 28, paddingBottom: 72 }}><Text style={{ fontSize: 20, color: c.text }}>今天，想一起处理什么？</Text><Text style={{ fontSize: 14, color: c.muted }}>交代一件事，记住一个想法，或者随便聊聊。</Text></View>}>
       <List testID="messages" ref={list} each={mainMessages()} keyExtractor={m => m.id} estimatedItemSize={100} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 60 }} style={{ flex: 1 }} contentStyle={{ paddingTop: 10, paddingBottom: 12 }}>{item => <MessageRow message={item} />}</List>
     </If>
@@ -253,17 +253,17 @@ function App() {
     <If when={busy() || tasks().some(activeTask)}><View style={{ ...row, maxWidth: width() - 40, width: "90%", alignSelf: "center", justifyContent: "space-between", paddingTop: 6 }}><Text style={{ fontSize: 11, color: c.muted }}>{busy() ? "正在想…" : "正在推进你的事项"}</Text><Action label="查看进展" onPress={() => panel.set("profile")} /></View></If>
     <Composer />
     </View>
-    <If when={panel() === "profile" || panel() === "settings"}><View style={{ ...(viewport().width < 700 ? { position: "absolute", top: 0, right: 0, bottom: 0, width: Math.min(360, viewport().width) } : { width: 360 }), borderLeftWidth: 1, borderColor: c.line, backgroundColor: c.paper, paddingHorizontal: 20, paddingTop: 28, paddingBottom: 20 }}>
-      <If when={panel() === "settings" && state()} else={
+    <If when={panel() === "profile"}><View style={{ ...(viewport().width < 700 ? { position: "absolute", top: 0, right: 0, bottom: 0, width: Math.min(360, viewport().width) } : { width: 360 }), borderLeftWidth: 1, borderColor: c.line, backgroundColor: c.paper, paddingHorizontal: 20, paddingTop: 28, paddingBottom: 20 }}>
       <View testID="task-panel" style={{ flex: 1, gap: 12 }}>
-        <View style={{ ...row, justifyContent: "space-between" }}><Action label="助手设置" icon="⚙" onPress={() => panel.set("settings")} /><Action label="关闭事项面板" icon="×" onPress={closePanel} /></View>
+        <View style={{ ...row, justifyContent: "flex-end" }}><Action label="关闭事项面板" icon="×" onPress={closePanel} /></View>
         <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 18 }}>
           <If when={selected()} else={<View style={{ gap: 20 }}>
             <View style={{ gap: 6 }}><Text style={{ fontSize: 12, color: c.muted }}>最近活动</Text><If when={!tasks().length}><Text style={{ fontSize: 14, color: c.muted, paddingVertical: 8 }}>暂时没有新的待办</Text></If><Each of={tasks().slice(0, showAll() ? undefined : 5)}>{t => <TaskRow task={t} />}</Each><If when={tasks().length > 5}><Action label={showAll() ? "收起" : "查看全部"} onPress={() => showAll.set(!showAll())} /></If></View>
+            <If when={state()}><SettingsPanel value={state()?.settings ?? defaultSettings} identity={false} save={s => Personal.saveSettings(agentId(), s)} close={() => {}} /></If>
             <View style={{ borderTopWidth: 1, borderColor: c.line, paddingTop: 12, alignItems: "flex-start" }}><Action label="记住的事" onPress={() => panel.set("memory")} /></View>
           </View>}><TaskDetail task={task} /></If>
         </Scroll>
-      </View>}><SettingsPanel value={state()?.settings ?? defaultSettings} identity={false} save={s => Personal.saveSettings(agentId(), s)} close={() => panel.set("profile")} /></If>
+      </View>
     </View></If>
     </View>
     <If when={reply()}><Dialog testID="reply-panel" accessibilityLabel="引用回复面板" onOpen={() => replyInput?.focus()} onClose={() => mainInput?.focus()} onOpenChange={e => { if (!e.open) closeReply(); }} backdropStyle={{ backgroundColor: "transparent" }}
