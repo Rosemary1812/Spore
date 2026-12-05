@@ -23,7 +23,7 @@ for (const appearance of ["light", "dark"] satisfies ("light" | "dark")[]) {
     await app.press("关闭引用回复");
     await app.press("id:avatar");
     await app.waitFor("id:task-panel");
-    expect(app.shows("最近输出")).toBe(true);
+    expect(app.shows("最近活动")).toBe(true);
     await app.press("查看全部");
     expect(app.shows("整理项目进展 1")).toBe(true);
     await app.press("整理项目进展 1");
