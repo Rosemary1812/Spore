@@ -1,4 +1,4 @@
-import { mount, cleanup, colorScheme, signal, effect, keymap, computed, List, Overlay, Scroll, Text, View, type InputRef, type ListRef, type ViewStyle } from "nsh";
+import { mount, cleanup, colorScheme, signal, effect, keymap, computed, List, Scroll, Text, View, type InputRef, type ListRef, type ViewStyle } from "nsh";
 import { Button, Dialog, Input, TextView, Tooltip } from "nsh/base";
 import { currentWindow, Tray } from "nsh/desktop";
 import { Personal } from "personal/native";
@@ -249,20 +249,21 @@ function App() {
     <Each of={state()?.approvals.filter(a => a.status === "pending") ?? []}>{a => <View style={{ width: "92%", maxWidth: width(), alignSelf: "center", padding: 15, gap: 8, borderRadius: 16, borderWidth: 1, borderColor: "#bda580", backgroundColor: c.card }}><Text style={{ fontSize: 14, color: c.text }}>需要你确认</Text><Scroll style={{ maxHeight: 120 }}><Text style={{ fontSize: 11, color: c.muted }}>{a().detail}</Text></Scroll><View style={row}><Action label="拒绝" onPress={() => { void act(() => Personal.approve(agentId(), a().id, false)); }} /><Action label="仅批准本次" primary onPress={() => { void act(() => Personal.approve(agentId(), a().id, true)); }} /></View></View>}</Each>
     <If when={busy() || tasks().some(activeTask)}><View style={{ ...row, maxWidth: width() - 40, width: "90%", alignSelf: "center", justifyContent: "space-between", paddingTop: 6 }}><Text style={{ fontSize: 11, color: c.muted }}>{busy() ? "正在想…" : "正在推进你的事项"}</Text><Action label="查看进展" onPress={() => panel.set("profile")} /></View></If>
     <Composer />
-    </View></View>
-    <If when={panel() === "profile"}><Overlay onPressOutside={closePanel} onCancel={closePanel} style={{ position: "absolute", top: 60, right: 8, width: 300, maxWidth: "94%", maxHeight: viewport().height - 76, padding: 16, borderRadius: 16, borderWidth: 1, borderColor: c.line, backgroundColor: c.card, boxShadow: "0 8px 28px #00000018" }}>
-      <View testID="task-panel" style={{ flexShrink: 1, gap: 12 }}>
-        <View style={{ ...row, justifyContent: "flex-end", height: 16 }}><Action label="关闭事项面板" icon="×" onPress={closePanel} /></View>
+    </View>
+    <If when={panel() === "profile"}><View style={{ ...(viewport().width < 700 ? { position: "absolute", top: 0, right: 0, bottom: 0, width: Math.min(360, viewport().width) } : { width: 360 }), borderLeftWidth: 1, borderColor: c.line, backgroundColor: c.paper, paddingHorizontal: 20, paddingTop: 28, paddingBottom: 20 }}>
+      <View testID="task-panel" style={{ flex: 1, gap: 12 }}>
+        <View style={{ ...row, justifyContent: "space-between" }}><Action label="助手设置" icon="⚙" onPress={() => panel.set("settings")} /><Action label="关闭事项面板" icon="×" onPress={closePanel} /></View>
         <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 18 }}>
           <If when={selected()} else={<View style={{ gap: 20 }}>
-            <View style={{ ...row, gap: 12 }}><Avatar name={state()?.settings.name} tint={agentColor(agentId())} id="profile-avatar" size={64} state={avatarActivity()} /><View style={{ flex: 1, gap: 5 }}><Text style={{ fontSize: 18, fontWeight: "600", color: c.text }}>{state()?.settings.name ?? "小满"}</Text><Text style={{ fontSize: 13, color: c.muted }}>{avatarLabels[avatarActivity()]}</Text></View></View>
+            <View style={{ alignItems: "center", gap: 10, paddingVertical: 16 }}><Avatar name={state()?.settings.name} tint={agentColor(agentId())} id="profile-avatar" size={80} state={avatarActivity()} /><Text style={{ fontSize: 20, fontWeight: "600", color: c.text }}>{state()?.settings.name ?? "小满"}</Text><Text style={{ fontSize: 13, color: c.muted }}>{avatarLabels[avatarActivity()]}</Text></View>
             <View style={{ gap: 6 }}><Text style={{ fontSize: 12, color: c.muted }}>最近活动</Text><If when={!tasks().length}><Text style={{ fontSize: 14, color: c.muted, paddingVertical: 8 }}>暂时没有新的待办</Text></If><Each of={tasks().slice(0, showAll() ? undefined : 5)}>{t => <TaskRow task={t} />}</Each><If when={tasks().length > 5}><Action label={showAll() ? "收起" : "查看全部"} onPress={() => showAll.set(!showAll())} /></If></View>
             <View style={{ gap: 6 }}><Text style={{ fontSize: 12, color: c.muted }}>最近输出</Text><If when={!tasks().some(t => t.status === "completed")}><Text style={{ fontSize: 14, color: c.muted, paddingVertical: 8 }}>完成的输出会显示在这里</Text></If><Each of={tasks().filter(t => t.status === "completed").slice(0, 3)}>{t => <TaskRow task={t} output />}</Each></View>
-            <View style={{ ...row, borderTopWidth: 1, borderColor: c.line, paddingTop: 8, justifyContent: "space-between" }}><Action label="记住的事" onPress={() => panel.set("memory")} /><Action label="助手设置" onPress={() => panel.set("settings")} /></View>
+            <View style={{ borderTopWidth: 1, borderColor: c.line, paddingTop: 12, alignItems: "flex-start" }}><Action label="记住的事" onPress={() => panel.set("memory")} /></View>
           </View>}><TaskDetail task={task} /></If>
         </Scroll>
       </View>
-    </Overlay></If>
+    </View></If>
+    </View>
     <If when={reply()}><Dialog testID="reply-panel" accessibilityLabel="引用回复面板" onOpen={() => replyInput?.focus()} onClose={() => mainInput?.focus()} onOpenChange={e => { if (!e.open) closeReply(); }} backdropStyle={{ backgroundColor: "transparent" }}
       style={{ position: "absolute", bottom: 8, left: Math.max(8, (viewport().width - width()) / 2), width: Math.min(width(), viewport().width - 16), maxHeight: Math.min(viewport().height * (viewport().width <= 720 ? 0.60 : 0.52), 480), borderRadius: 28, borderWidth: 1, borderColor: c.line, backgroundColor: c.paper, boxShadow: "0 12px 28px #00000025", paddingTop: 8 }}>
       <View style={{ ...row, paddingHorizontal: 18, justifyContent: "space-between" }}><Text style={{ fontSize: 12, color: c.muted }}>引用回复</Text><Action label="关闭引用回复" icon="×" onPress={closeReply} /></View>
