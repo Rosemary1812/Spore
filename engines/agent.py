@@ -171,7 +171,7 @@ class Adapter:
                 self.approval(method, p, lambda accept, i=rid: self.send(
                     id=i, result={'decision': 'accept' if accept else 'decline'}))
             elif rid is not None and method:
-                self.send(id=rid, error={'code': -32601, 'message': 'Unsupported Personal request'})
+                self.send(id=rid, error={'code': -32601, 'message': 'Unsupported Tidepool request'})
             elif method == 'item/agentMessage/delta':
                 self.delta(p['delta'])
             elif method == 'item/completed' and p['item']['type'] == 'agentMessage':

@@ -15,5 +15,5 @@ if not access:
 payload = access.split(".")[1]
 claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 if claims.get("exp", 0) <= time.time() + 60:
-    sys.exit("Codex login needs refresh. Open Codex, then reconnect Personal.")
+    sys.exit("Codex login needs refresh. Open Codex, then reconnect Tidepool.")
 print(access)

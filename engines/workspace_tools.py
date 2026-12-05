@@ -1,4 +1,4 @@
-"""Personal tools shared by the Codex dynamic tool and Claude MCP transports."""
+"""Tidepool tools shared by the Codex dynamic tool and Claude MCP transports."""
 import json
 import os
 from pathlib import Path
@@ -29,7 +29,7 @@ def workspace_call(method, args):
 
 def instructions():
     context = workspace_call('context', {})
-    return ('你是 Personal 工作空间里的一个独立 Agent。用用户的语言回复。'
+    return ('你是 Tidepool 工作空间里的一个独立 Agent。用用户的语言回复。'
             '明确要求创建、派发、补充要求时调用对应工具；仅创建不会派发。'
             '派发成功后回复，不等待或轮询，执行者报告由后台送回。'
             '收到其他 Agent 委派时，自己执行该事项，用最终文字列出结果和证据，然后结束回合。'
@@ -40,7 +40,7 @@ def instructions():
 
 def invoke(name, args):
     if name not in {tool['name'] for tool in schema()}:
-        raise ValueError('未知的 Personal 工具')
+        raise ValueError('未知的 Tidepool 工具')
     return json.dumps(workspace_call(name, args), ensure_ascii=False)
 
 

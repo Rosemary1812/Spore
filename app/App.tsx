@@ -80,10 +80,10 @@ function App() {
   let list: ListRef | undefined, replyList: ListRef | undefined, mainInput: InputRef | undefined, replyInput: InputRef | undefined;
   let mounted = true, polling = false;
   const window = currentWindow();
-  window.set({ title: "Personal", titleBar: { style: "hidden", height: 42 } });
+  window.set({ title: "Tidepool", titleBar: { style: "hidden", height: 42 } });
   window.on("closePress", () => window.hide());
   window.focus();
-  Tray.set({ icon: avatar, tooltip: "Personal", onClick: () => window.focus(), menu: [{ label: "打开 Personal", onSelect: () => window.focus() }, { label: "停止当前 Agent", onSelect: () => { void act(() => Personal.stop(agentId())); } }, { label: "退出客户端（后台继续）", role: "quit" }] });
+  Tray.set({ icon: avatar, tooltip: "Tidepool", onClick: () => window.focus(), menu: [{ label: "打开 Tidepool", onSelect: () => window.focus() }, { label: "停止当前 Agent", onSelect: () => { void act(() => Personal.stop(agentId())); } }, { label: "退出客户端（后台继续）", role: "quit" }] });
   cleanup(() => { mounted = false; Tray.set(null); });
   async function refresh() {
     if (polling) return;

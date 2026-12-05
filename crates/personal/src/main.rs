@@ -427,7 +427,7 @@ fn personal_rule(file: &str, request: &Value) -> Result<Value, String> {
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     let result: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
         format!(
-            "Personal 规则无法运行：{}",
+            "Tidepool 规则无法运行：{}",
             String::from_utf8_lossy(&output.stderr)
         )
     })?;
