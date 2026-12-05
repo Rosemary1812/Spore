@@ -3,6 +3,7 @@ import { Button, Dialog, Input, TextView, Tooltip } from "nsh/base";
 import { currentWindow, Tray } from "nsh/desktop";
 import { Personal } from "personal/native";
 import avatar from "./assets/avatar.svg";
+import { mascotForAgent, type Mascot } from "./sea-mascots";
 import { Avatar } from "./Avatar";
 import { avatarLabels, avatarState } from "./avatar-state";
 
@@ -40,7 +41,7 @@ function Field(p: { label: string; value: string; onChange: (v: string) => void;
       style={{ height: 38, paddingHorizontal: 10, fontSize: 14, color: c.text, backgroundColor: c.bubble, borderRadius: 9 }} />
   </View>;
 }
-function SettingsPanel(p: { value: Settings; identity: boolean; save: (s: Settings) => Promise<void>; close: () => void }) {
+function SettingsPanel(p: { value: Settings; mascot: Mascot; identity: boolean; save: (s: Settings) => Promise<void>; close: () => void }) {
   const name = signal(p.value.name), workspace = signal(p.value.workspace), pi = signal(p.value.piPath), codex = signal(p.value.codexPath), provider = signal(p.value.provider), model = signal(p.value.model);
   const duty = signal(p.value.duty), kernel = signal(p.value.kernel);
   const advanced = signal(false), saving = signal(false), error = signal("");
@@ -65,7 +66,7 @@ function SettingsPanel(p: { value: Settings; identity: boolean; save: (s: Settin
           <If when={kernel() === "pi"}><Field label="模型提供方" value={provider()} onChange={provider.set} placeholder="使用 Pi 默认配置" /><Field label="模型" value={model()} onChange={model.set} placeholder="使用 Pi 默认模型" /></If>
           <Text style={{ fontSize: 12, color: c.muted }}>使用本机登录信息。更换内核后，身份和事项继续保留。</Text>
         </View></If>
-      </View>}><View style={{ alignItems: "center", paddingBottom: 8 }}><Avatar size={80} state="idle" static /></View><Field label="职责" value={duty()} onChange={duty.set} /><Field label="名字" focus value={name()} onChange={name.set} /></If>
+      </View>}><View style={{ alignItems: "center", paddingBottom: 8 }}><Avatar mascot={p.mascot} size={80} state="idle" static /></View><Field label="职责" value={duty()} onChange={duty.set} /><Field label="名字" focus value={name()} onChange={name.set} /></If>
       <If when={error()}><Text style={{ fontSize: 13, color: "#b45147" }}>{error()}</Text></If>
     </Scroll>
     <Action label={saving() ? "正在保存…" : "保存"} primary disabled={saving()} onPress={() => { void save(); }} />
@@ -115,11 +116,7 @@ function App() {
   const replies = () => messages().filter(m => m.replyTo === reply()?.id);
   const tasks = () => [...(state()?.tasks ?? [])].reverse();
   const task = () => tasks().find(t => t.id === selected());
-  const agentColor = (id: string | undefined) => {
-    if (!id || id === state()?.mainAgentId) return undefined;
-    const index = Array.from(id).reduce((n, char) => n + char.charCodeAt(0), 0) % 5;
-    return ["#9fc9b8", "#ebba91", "#b4aedb", "#afcbe1", "#dbaabb"][index];
-  };
+  const agentMascot = (id: string) => mascotForAgent(id, state()?.mainAgentId);
   function openAgent(id: string) {
     if (sending()) return;
     rosterOpen.set(false);
@@ -231,14 +228,14 @@ function App() {
     <If when={viewport().width >= 640 || rosterOpen()}><View testID="agent-roster" style={{ width: viewport().width >= 640 ? 188 : 148, paddingTop: 44, paddingHorizontal: 10, gap: 14, borderRightWidth: 1, borderColor: c.line, backgroundColor: c.card }}>
       <Text style={{ fontSize: 13, fontWeight: "600", paddingHorizontal: 8, color: c.muted }}>我的 Agent</Text>
       <Scroll style={{ flex: 1 }}><Each of={roster()}>{a => <Button testID={`agent-${a().name}`} accessibilityLabel={`打开 ${a().name}`} onPress={() => openAgent(a().id)} style={{ ...row, padding: 8, borderRadius: 12, backgroundColor: agentId() === a().id ? c.bubble : c.card }}>
-        <Avatar name={a().name} tint={agentColor(a().id)} size={26} state="idle" static /><View style={{ flex: 1, gap: 3 }}><Text style={{ color: c.text, fontSize: 14 }}>{a().name}</Text><Text style={{ color: c.muted, fontSize: 11, numberOfLines: 1 }}>{a().activity || a().duty || status(a().status)}</Text></View>
+        <Avatar name={a().name} mascot={agentMascot(a().id)} size={26} state="idle" static /><View style={{ flex: 1, gap: 3 }}><Text style={{ color: c.text, fontSize: 14 }}>{a().name}</Text><Text style={{ color: c.muted, fontSize: 11, numberOfLines: 1 }}>{a().activity || a().duty || status(a().status)}</Text></View>
       </Button>}</Each></Scroll>
     </View></If>
     <View style={{ flex: 1 }}>
     <If when={viewport().width < 640}><Action label="切换 Agent" onPress={() => rosterOpen.set(!rosterOpen())} /></If>
     <View style={{ height: 116, paddingTop: 28, alignItems: "center", justifyContent: "center" }}>
       <If when={panel() !== "profile"}><View style={{ alignItems: "center", gap: 3 }}>
-        <View onFocusIn={() => avatarFocused.set(true)} onFocusOut={() => avatarFocused.set(false)}><Button testID="avatar" accessibilityLabel="打开事项面板" onPress={() => { selected.set(""); panel.set("profile"); }}><Avatar name={state()?.settings.name} tint={agentColor(agentId())} id="header-avatar" size={56} state={avatarActivity()} engaged={avatarFocused()} /></Button></View>
+        <View onFocusIn={() => avatarFocused.set(true)} onFocusOut={() => avatarFocused.set(false)}><Button testID="avatar" accessibilityLabel="打开事项面板" onPress={() => { selected.set(""); panel.set("profile"); }}><Avatar name={state()?.settings.name} mascot={agentMascot(agentId())} id="header-avatar" size={56} state={avatarActivity()} engaged={avatarFocused()} /></Button></View>
         <Button accessibilityLabel="编辑助手" hoverStyle={{ backgroundColor: c.bubble }} onPress={() => panel.set("identity")} style={{ paddingHorizontal: 10, paddingVertical: 2, borderRadius: 12, backgroundColor: c.card }}><Text style={{ fontSize: 12, color: c.text }}>{state()?.settings.name ?? "小满"}</Text></Button>
       </View></If>
     </View>
@@ -255,7 +252,7 @@ function App() {
         <View style={{ ...row, justifyContent: "flex-end", height: 16 }}><Action label="关闭事项面板" icon="×" onPress={closePanel} /></View>
         <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 18 }}>
           <If when={selected()} else={<View style={{ gap: 20 }}>
-            <View style={{ ...row, gap: 12 }}><Avatar name={state()?.settings.name} tint={agentColor(agentId())} id="profile-avatar" size={64} state={avatarActivity()} /><View style={{ flex: 1, gap: 5 }}><Text style={{ fontSize: 18, fontWeight: "600", color: c.text }}>{state()?.settings.name ?? "小满"}</Text><Text style={{ fontSize: 13, color: c.muted }}>{avatarLabels[avatarActivity()]}</Text></View></View>
+            <View style={{ ...row, gap: 12 }}><Avatar name={state()?.settings.name} mascot={agentMascot(agentId())} id="profile-avatar" size={64} state={avatarActivity()} /><View style={{ flex: 1, gap: 5 }}><Text style={{ fontSize: 18, fontWeight: "600", color: c.text }}>{state()?.settings.name ?? "小满"}</Text><Text style={{ fontSize: 13, color: c.muted }}>{avatarLabels[avatarActivity()]}</Text></View></View>
             <View style={{ gap: 6 }}><Text style={{ fontSize: 12, color: c.muted }}>最近活动</Text><If when={!tasks().length}><Text style={{ fontSize: 14, color: c.muted, paddingVertical: 8 }}>暂时没有新的待办</Text></If><Each of={tasks().slice(0, showAll() ? undefined : 5)}>{t => <TaskRow task={t} />}</Each><If when={tasks().length > 5}><Action label={showAll() ? "收起" : "查看全部"} onPress={() => showAll.set(!showAll())} /></If></View>
             <View style={{ gap: 6 }}><Text style={{ fontSize: 12, color: c.muted }}>最近输出</Text><If when={!tasks().some(t => t.status === "completed")}><Text style={{ fontSize: 14, color: c.muted, paddingVertical: 8 }}>完成的输出会显示在这里</Text></If><Each of={tasks().filter(t => t.status === "completed").slice(0, 3)}>{t => <TaskRow task={t} output />}</Each></View>
             <View style={{ ...row, borderTopWidth: 1, borderColor: c.line, paddingTop: 8, justifyContent: "space-between" }}><Action label="记住的事" onPress={() => panel.set("memory")} /><Action label="助手设置" onPress={() => panel.set("settings")} /></View>
@@ -270,7 +267,7 @@ function App() {
       <If when={replies().length > 0}><List ref={replyList} testID="reply-messages" each={replies()} keyExtractor={m => m.id} estimatedItemSize={90} initialScrollAtEnd maintainVisibleContentPosition={{ autoscrollToBottomThreshold: 60 }} style={{ height: Math.min(210, viewport().height * 0.25), flexShrink: 1 }}>{m => <MessageRow message={m} thread />}</List></If>
       <Composer inReply />
     </Dialog></If>
-    <If when={(panel() === "settings" || panel() === "identity") && state()}><SettingsPanel value={state()?.settings ?? { name: "小满", duty: "", kernel: "wuu", workspace: "", piPath: "pi", codexPath: "codex", provider: "", model: "" }} identity={panel() === "identity"} save={s => Personal.saveSettings(agentId(), s)} close={closePanel} /></If>
+    <If when={(panel() === "settings" || panel() === "identity") && state()}><SettingsPanel mascot={agentMascot(agentId())} value={state()?.settings ?? { name: "小满", duty: "", kernel: "wuu", workspace: "", piPath: "pi", codexPath: "codex", provider: "", model: "" }} identity={panel() === "identity"} save={s => Personal.saveSettings(agentId(), s)} close={closePanel} /></If>
     <If when={panel() === "memory"}><Dialog testID="memory-panel" accessibilityLabel="记忆" onOpenChange={e => { if (!e.open) closePanel(); }} backdropStyle={{ backgroundColor: "#00000025" }} style={{ width: 480, maxWidth: "92%", maxHeight: "80%", padding: 24, gap: 18, borderRadius: 24, backgroundColor: c.card }}>
       <View style={row}><Text style={{ flex: 1, fontSize: 18, color: c.text }}>记住的事</Text><Action label="关闭记忆" icon="×" onPress={closePanel} /></View>
       <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 12 }}><If when={!state()?.memories.length}><Text style={{ fontSize: 14, lineHeight: 22, color: c.muted }}>还没有记住的事。告诉我你的偏好，下次聊天时我会带上它。</Text></If><Each of={state()?.memories ?? []}>{m => <View style={{ gap: 4 }}><Text style={{ fontSize: 14, color: c.text }}>{m().text}</Text><Action label="忘记" onPress={() => { void act(() => Personal.removeMemory(agentId(), m().id)); }} /></View>}</Each></Scroll>
