@@ -4,7 +4,7 @@ import { currentWindow, Tray } from "nsh/desktop";
 import { Personal } from "personal/native";
 import avatar from "./assets/avatar.svg";
 import { Avatar } from "./Avatar";
-import { avatarLabels, avatarState } from "./avatar-state";
+import { avatarState } from "./avatar-state";
 
 type State = Awaited<ReturnType<typeof Personal.snapshot>>;
 type Message = State["messages"][number];
@@ -259,7 +259,6 @@ function App() {
         <View style={{ ...row, justifyContent: "space-between" }}><Action label="助手设置" icon="⚙" onPress={() => panel.set("settings")} /><Action label="关闭事项面板" icon="×" onPress={closePanel} /></View>
         <Scroll style={{ flexShrink: 1 }} contentStyle={{ gap: 18 }}>
           <If when={selected()} else={<View style={{ gap: 20 }}>
-            <View style={{ alignItems: "center", gap: 6, paddingVertical: 12 }}><Text style={{ fontSize: 20, fontWeight: "600", color: c.text }}>{state()?.settings.name ?? "小满"}</Text><Text style={{ fontSize: 13, color: c.muted }}>{avatarLabels[avatarActivity()]}</Text></View>
             <View style={{ gap: 6 }}><Text style={{ fontSize: 12, color: c.muted }}>最近活动</Text><If when={!tasks().length}><Text style={{ fontSize: 14, color: c.muted, paddingVertical: 8 }}>暂时没有新的待办</Text></If><Each of={tasks().slice(0, showAll() ? undefined : 5)}>{t => <TaskRow task={t} />}</Each><If when={tasks().length > 5}><Action label={showAll() ? "收起" : "查看全部"} onPress={() => showAll.set(!showAll())} /></If></View>
             <View style={{ borderTopWidth: 1, borderColor: c.line, paddingTop: 12, alignItems: "flex-start" }}><Action label="记住的事" onPress={() => panel.set("memory")} /></View>
           </View>}><TaskDetail task={task} /></If>
