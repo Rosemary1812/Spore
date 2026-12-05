@@ -1,33 +1,25 @@
 import { expect, open, test } from "nsh/test";
 import { avatarState, type AvatarSnapshot, type AvatarState } from "./avatar-state";
-import { avatarLayout, colors, createAvatarMotion, eyePaths, expressions, perspectives } from "./avatar-art";
-import reference from "./avatar-reference.json";
+import { createAvatarMotion } from "./avatar-art";
+import { mascots, mascotForAgent, swimmingPath } from "./sea-mascots";
 
-// Fixtures rendered independently from Wuu a8515b2's original component/spec and blobatar.
-test("all nine poses match the original Wuu renderer", () => {
-  for (const state of Object.keys(reference) as AvatarState[]) {
-    const expected = reference[state];
-    expect(avatarLayout.body.path).toBe(expected.body);
-    expect(colors.head).toBe(expected.head);
-    expect(colors.eye).toBe(expected.eye);
-    const view = perspectives[state];
-    expect(eyePaths(expressions[state], view.yaw, view.pitch)).toEqual(expected.eyes);
+test("the main agent and companions retain their marine identity", () => {
+  expect(mascotForAgent("main", "main")).toBe("octopus");
+  const kinds = ["a", "b", "c", "d", "e"].map(id => mascotForAgent(id, "main"));
+  expect(new Set(kinds).size).toBe(5);
+  for (const kind of kinds.concat("octopus")) {
+    expect(mascots[kind].eyes.length).toBe(2);
+    expect(swimmingPath(kind, 1) === swimmingPath(kind, 2)).toBe(false);
   }
 });
 
-test("interrupted transitions continue from the visible expression, then settle", () => {
+test("changing state preserves the visible pose and pausing stops ambient motion", () => {
   const frame = createAvatarMotion("idle");
-  frame("thinking", 100, true, false);
-  const before = frame("thinking", 250, true, false);
-  const after = frame("responding", 250, true, false);
-  expect(after.eyes).toEqual(before.eyes);
-  expect(after.yaw).toBe(before.yaw);
-  const settled = frame("responding", 1000, true, false);
-  expect(settled.esy).toBe(expressions.responding.esy);
-  const still = frame("failed", 1001, false, true);
-  expect(still.eyes).toEqual(reference.failed.eyes);
-  expect(still.hover).toBe(0);
-  expect(still.breathe).toBe(0);
+  frame("thinking", 100, true);
+  const before = frame("thinking", 250, true);
+  expect(frame("responding", 250, true)).toEqual(before);
+  expect(frame("responding", 1000, false)).toEqual(frame("responding", 1800, false));
+  expect(frame("idle", 1800, true).eyeHeight < .25).toBe(true);
 });
 
 const idle: AvatarSnapshot = { mainStatus: "idle", error: "", messages: [], tasks: [], approvals: [] };
