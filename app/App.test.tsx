@@ -23,7 +23,7 @@ for (const appearance of ["light", "dark"] satisfies ("light" | "dark")[]) {
     await app.press("关闭引用回复");
     await app.press("id:avatar");
     await app.waitFor("id:task-panel");
-    expect(app.shows("最近输出")).toBe(true);
+    expect(app.shows("最近活动")).toBe(true);
     await app.press("查看全部");
     expect(app.shows("整理项目进展 1")).toBe(true);
     await app.press("整理项目进展 1");
@@ -33,7 +33,7 @@ for (const appearance of ["light", "dark"] satisfies ("light" | "dark")[]) {
     await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("id:task-panel"));
     await app.press("id:avatar");
-    await app.press("助手设置");
+    await app.waitFor("id:settings-panel");
     expect(app.shows("Pi 程序路径")).toBe(false);
     await app.press("模型与连接设置 ›");
     await app.press("pi");
